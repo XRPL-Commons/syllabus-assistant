@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@nuxt/ui": "^3.2.0",
+    "@googleapis/drive": "^8.14.0",
     "mongoose": "^8.16.2",
     "nuxt": "^3.17.6",
     "vue": "^3.5.17",

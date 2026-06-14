@@ -474,7 +474,7 @@
               <template v-else-if="step.key === 'format'">
                 <ul class="space-y-3">
                   <li v-for="opt in formatOptions" :key="opt.value">
-                    <button type="button" @click="form.format = opt.value" :class="optionClass(form.format === opt.value)">
+                    <button type="button" @click="toggleIn(form.format, opt.value)" :class="optionClass(form.format.includes(opt.value))">
                       <span class="text-base font-medium text-gray-900 dark:text-white">{{ opt.label }}</span>
                     </button>
                   </li>
@@ -632,6 +632,25 @@ definePageMeta({ layout: false })
 const toast = useToast()
 const { user, fetchUser } = useAuth()
 
+// Whether uploaded files will actually be stored (Google Drive configured &
+// reachable). Optimistic until /api/drive-status resolves.
+const driveAvailable = ref(true)
+
+// ── Funnel tracking (started / furthest step reached / completed) ─────────────
+const sessionId = ref('')
+const track = (type: 'start' | 'step' | 'complete', extra: Record<string, any> = {}) => {
+  if (!sessionId.value) return
+  $fetch('/api/track', { method: 'POST', body: { sessionId: sessionId.value, type, ...extra } }).catch(() => {})
+}
+const warnIfNoDrive = () => {
+  if (driveAvailable.value) return
+  toast.add({
+    title: 'File not stored',
+    description: 'Only the file name is saved. You can still continue.',
+    color: 'warning'
+  })
+}
+
 type Phase = 'intro' | 'form' | 'editor' | 'done'
 const phase = ref<Phase>('intro')
 
@@ -663,7 +682,7 @@ const stepsMeta: StepMeta[] = [
   { key: 'authorExpertise',    chip: 'Author', title: 'What topics do you know best?', subtitle: 'Optional — pick your areas of expertise or add your own.' },
 
   // ── Section 2 — Course ──────────────────────────────────────────────────────
-  { key: 'sectionCourse', kind: 'section', chip: 'Course', eyebrow: 'Section 2 of 2', icon: 'i-heroicons-academic-cap', title: 'Create your course', subtitle: "Now let's design the course itself." },
+  { key: 'sectionCourse', kind: 'section', chip: 'Course', eyebrow: 'Section 2 of 2', icon: 'i-heroicons-academic-cap', title: 'Create your course', subtitle: "Let's design a course including the XRP Ledger." },
   { key: 'title',           chip: 'Course',       title: "What's the title of your new course?",       subtitle: 'Give it a clear, compelling name.' },
   { key: 'topics',          chip: 'Topics',       title: 'What topics does your course cover?',         subtitle: 'Pick the themes that apply — or add your own.' },
   { key: 'students',        chip: 'Audience',     title: 'Who are your students?',                      subtitle: "Pick who you're teaching — or add your own." },
@@ -671,8 +690,8 @@ const stepsMeta: StepMeta[] = [
   { key: 'prerequisites',   chip: 'Prerequisites', title: 'What are the prerequisites?',                subtitle: 'List everything a student should already know or have done.' },
   { key: 'objective',       chip: 'Objectives',   title: 'What are the pedagogical objectives?',        subtitle: 'Select the outcomes students should reach.' },
   { key: 'evaluation',      chip: 'Assessment',   title: 'Will you evaluate your students?',            subtitle: 'If so, choose the functionalities you want available.' },
-  { key: 'sections',        chip: 'Outline',      title: 'List the titles of your main sections',       subtitle: 'Press Enter for a new line, Tab to indent into a sub-section (1.1, 1.2…).' },
   { key: 'resources',       chip: 'Resources',    title: "Any resources you've already developed?",     subtitle: 'Upload files or paste links — papers, videos, slides, repos…' },
+  { key: 'sections',        chip: 'Outline',      title: 'List the titles of your main sections',       subtitle: 'Press Enter for a new line, Tab to indent into a sub-section (1.1, 1.2…).' },
   { key: 'format',          chip: 'Format',       title: 'What format do you want for the course?',     subtitle: 'Pick how learners will mainly engage.' },
   { key: 'teacherServices', chip: 'Teaching',     title: 'What support would you need as a teacher?',   subtitle: 'Select everything that would help you deliver this course.' },
   { key: 'studentServices', chip: 'Student care', title: 'What services should your students get?',     subtitle: 'Select the learning support to offer alongside the course.' }
@@ -728,10 +747,10 @@ const evaluationMethods = [
 ]
 
 const formatOptions = ref([
-  { value: 'cohort',       label: 'Cohort-based (pre-scheduled live sessions and async homework)' },
-  { value: 'coding',       label: 'Coding sessions only' },
-  { value: 'async',        label: 'Async learning materials only' },
-  { value: 'async_office', label: 'Async learning materials and 1:1 office hours' }
+  { value: 'cohort', label: 'Cohort-based (pre-scheduled live sessions and async homework)' },
+  { value: 'coding', label: 'Coding sessions' },
+  { value: 'async',  label: 'Async learning materials' },
+  { value: 'office', label: '1:1 office hours' }
 ])
 const newFormat = ref('')
 
@@ -763,7 +782,7 @@ const form = reactive({
     researchProfile: '',
     publications: '',
     expertise: [] as string[],
-    cv: null as { name: string } | null
+    cv: null as File | null
   },
   title: '',
   topics: [] as string[],
@@ -775,9 +794,9 @@ const form = reactive({
   evaluate: null as boolean | null,
   evaluationMethods: [] as string[],
   sections: [{ level: 0, text: '' }] as { level: number; text: string }[],
-  resourceFiles: [] as { name: string }[],
+  resourceFiles: [] as File[],
   resourceLinks: [''] as string[],
-  format: '' as string,
+  format: [] as string[],
   teacherServices: [] as string[],
   studentServices: [] as string[]
 })
@@ -803,7 +822,7 @@ const stepValid = computed(() => {
     case 'evaluation': return form.evaluate === false || (form.evaluate === true && form.evaluationMethods.length > 0)
     case 'sections': return form.sections.some(s => s.text.trim().length > 0)
     case 'resources': return true
-    case 'format': return form.format !== ''
+    case 'format': return form.format.length > 0
     case 'teacherServices': return form.teacherServices.length > 0
     case 'studentServices': return form.studentServices.length > 0
     default: return true
@@ -857,7 +876,7 @@ const cvInput = ref<HTMLInputElement | null>(null)
 const onCvSelected = (e: Event) => {
   const file = (e.target as HTMLInputElement).files?.[0]
   ;(e.target as HTMLInputElement).value = ''
-  if (file) form.author.cv = { name: file.name }
+  if (file) { form.author.cv = file; warnIfNoDrive() }
 }
 
 // Format is single-select: a custom entry becomes a new option and is selected.
@@ -865,7 +884,7 @@ const addFormat = () => {
   const v = newFormat.value.trim()
   if (!v) return
   if (!formatOptions.value.some(o => o.value === v)) formatOptions.value.push({ value: v, label: v })
-  form.format = v
+  if (!form.format.includes(v)) form.format.push(v)
   newFormat.value = ''
 }
 
@@ -933,8 +952,9 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const onFilesSelected = (e: Event) => {
   const files = (e.target as HTMLInputElement).files
   if (!files) return
-  for (const f of Array.from(files)) form.resourceFiles.push({ name: f.name })
+  for (const f of Array.from(files)) form.resourceFiles.push(f)
   ;(e.target as HTMLInputElement).value = ''
+  warnIfNoDrive()
 }
 const addLink = async (afterIndex: number) => {
   form.resourceLinks.splice(afterIndex + 1, 0, '')
@@ -965,9 +985,18 @@ const onConfirm = () => {
 }
 
 const start = () => {
+  sessionId.value = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
   phase.value = 'form'
   currentStep.value = 0
+  track('start')
+  track('step', { stepIndex: 0, stepLabel: stepsMeta[0].title })
 }
+
+// Record the furthest step reached, to measure where people drop off.
+watch(currentStep, (i) => {
+  if (phase.value !== 'form') return
+  track('step', { stepIndex: i, stepLabel: stepsMeta[i]?.title ?? '' })
+})
 const back = () => {
   if (currentStep.value === 0) { phase.value = 'intro'; return }
   currentStep.value--
@@ -997,7 +1026,6 @@ interface SyllabusDraft {
 const syllabusDraft = ref<SyllabusDraft | null>(null)
 const isCreating = ref(false)
 const finalSyllabus = ref<{ name: string; description: string; blocks: Array<{ type: string; order: number; payload: Record<string, any> }> } | null>(null)
-const recommended = ref<Array<{ _id: string; name: string; type?: string }>>([])
 
 const md = (content: string): DraftBlock => ({ type: 'markdown', payload: { content } })
 
@@ -1005,7 +1033,7 @@ const buildDraft = (): SyllabusDraft => {
   const duration = form.weeks === 0
     ? `Single workshop (~${form.hoursPerSession}h)`
     : `${form.weeks} ${form.weeks === 1 ? 'week' : 'weeks'}, ~${form.hoursPerSession}h per session`
-  const formatLabel = formatOptions.value.find(o => o.value === form.format)?.label ?? '—'
+  const formatLabel = form.format.map(v => formatOptions.value.find(o => o.value === v)?.label ?? v).join(', ') || '—'
 
   const blocks: DraftBlock[] = []
 
@@ -1072,14 +1100,6 @@ const buildDraft = (): SyllabusDraft => {
     blocks.push(md(['## Existing resources', '', ...resourceLines].join('\n')))
   }
 
-  if (recommended.value.length) {
-    blocks.push(md([
-      '## Recommended Academy activities',
-      '',
-      ...recommended.value.slice(0, 12).map(a => `- [${a.name}](/activity/${a._id})${a.type ? ` — ${a.type}` : ''}`)
-    ].join('\n')))
-  }
-
   return {
     name: form.title.trim(),
     description: `A course on the XRP Ledger${form.students.length ? ` for ${form.students.join(', ')}` : ''}.`,
@@ -1087,16 +1107,9 @@ const buildDraft = (): SyllabusDraft => {
   }
 }
 
-const finish = async () => {
-  loading.value = true
-  try {
-    // No filtering yet — pull the whole library and surface it as tailored picks.
-    recommended.value = await $fetch('/api/activity-modules').catch(() => [])
-  } finally {
-    syllabusDraft.value = buildDraft()
-    loading.value = false
-    phase.value = 'editor'
-  }
+const finish = () => {
+  syllabusDraft.value = buildDraft()
+  phase.value = 'editor'
 }
 
 const onCreate = async (payload: { name: string; description: string; blocks: Array<{ type: string; order: number; payload: Record<string, any> }> }) => {
@@ -1112,8 +1125,7 @@ const onCreate = async (payload: { name: string; description: string; blocks: Ar
         github: a.github.trim(),
         researchProfile: a.researchProfile.trim(),
         publications: a.publications.trim(),
-        expertise: [...a.expertise],
-        cv: a.cv?.name ?? null
+        expertise: [...a.expertise]
       },
       answers: {
         title: form.title.trim(),
@@ -1128,15 +1140,21 @@ const onCreate = async (payload: { name: string; description: string; blocks: Ar
         sections: form.sections
           .map((s, i) => ({ number: sectionNumbers.value[i], level: s.level, text: s.text.trim() }))
           .filter(s => s.text),
-        resourceFiles: form.resourceFiles.map(f => f.name),
         resourceLinks: form.resourceLinks.map(l => l.trim()).filter(Boolean),
-        format: formatOptions.value.find(o => o.value === form.format)?.label ?? form.format,
+        format: form.format.map(v => formatOptions.value.find(o => o.value === v)?.label ?? v),
         teacherServices: [...form.teacherServices],
         studentServices: [...form.studentServices]
       },
       syllabus: { name: payload.name, description: payload.description, blocks: payload.blocks }
     }
-    await $fetch('/api/submissions', { method: 'POST', body: submission })
+    // Send as multipart so the CV + resource files travel with the submission;
+    // the server uploads them to Drive (if configured) and stores the links.
+    const fd = new FormData()
+    fd.append('payload', JSON.stringify(submission))
+    if (form.author.cv) fd.append('cv', form.author.cv, form.author.cv.name)
+    for (const f of form.resourceFiles) fd.append('resources', f, f.name)
+    await $fetch('/api/submissions', { method: 'POST', body: fd })
+    track('complete')
     finalSyllabus.value = payload
     phase.value = 'done'
   } catch (error: any) {
@@ -1154,6 +1172,10 @@ onMounted(async () => {
   if (!user.value) {
     try { await fetchUser() } catch { /* anonymous handled by middleware */ }
   }
+  // Check once whether file uploads will be stored; warns later on upload.
+  $fetch<{ available: boolean }>('/api/drive-status')
+    .then(r => { driveAvailable.value = r.available })
+    .catch(() => { driveAvailable.value = false })
 })
 </script>
 

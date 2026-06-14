@@ -18,3 +18,9 @@ export async function addSubmission(input: SubmissionInput) {
   await connectMongo()
   return Submission.create(input)
 }
+
+/** Soft delete / restore: toggles `deletedAt`. */
+export async function setSubmissionDeleted(id: string, deleted: boolean) {
+  await connectMongo()
+  await Submission.updateOne({ _id: id }, { $set: { deletedAt: deleted ? new Date() : null } })
+}
