@@ -100,7 +100,6 @@
                         v-model="form.author.firstName"
                         size="xl"
                         placeholder="Jane"
-                        icon="i-heroicons-user"
                         class="w-full"
                         autofocus
                         @keydown.enter="canProceed && next()"
